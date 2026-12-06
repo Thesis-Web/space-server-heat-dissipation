@@ -110,6 +110,16 @@ export const THERMAL_POLICY_MARGINS: Record<string, number> = {
 };
 
 
+/**
+ * Heat-lift declared-work cross-check tolerance (fraction of §12.9 computed work).
+ * When an operator declares work_input_w > 0 on a heat_lift branch and it differs
+ * from the §12.9 result W_dot_input = Q_dot_cold / (COP_heating_actual - 1) by more
+ * than this fraction, the runtime emits HEAT_LIFT_WORK_MISMATCH and uses the
+ * computed value. Surfaced in heat_lift_accounting output per §46 (no hidden constants).
+ * Governing law: engineering-spec-v0.1.0 §12.9, §29.2, §29.3. HOLE-HL-001.
+ */
+export const HEAT_LIFT_WORK_MISMATCH_TOLERANCE_FRACTION = 0.01 as const;
+
 // =============================================================================
 // § D — Version declarations
 // =============================================================================

@@ -11,6 +11,12 @@ import { aggregateScenario, type ScenarioAggregationInput } from "../transforms/
 import { radiatorEffectiveArea, type RadiatorSizingInput } from "../formulas/radiation";
 import { validatePacketForExport, type ValidationResult } from "../validators/bounds";
 import { validatePowerCycleEfficiency, validateHeatLiftCop, checkNoSilentUplift } from "../formulas/power-cycle";
+// ── §29.3 heat-lift emission accounting — HOLE-HL-001 ────────────────────────
+import {
+  accountHeatLiftEmission,
+  type HeatLiftBranchDeclaration,
+  type HeatLiftEmissionAccountingResult,
+} from "../formulas/heat-pump";
 import { RUNTIME_VERSIONS } from "../constants/constants";
 // ── Extension 3A dispatch — additive per spec §14.1, DIFF-3A-EXT2-COHABIT-001 ─
 import { runExtension3A, type Extension3AInput, type Extension3AResult } from "./run-extension-3a";
@@ -33,6 +39,15 @@ export interface BranchInput {
   external_heat_input_w: number;
   storage_drawdown_w: number;
   research_required: boolean;
+  /**
+   * Heat input to the branch (W). For mode_label=heat_lift this is the cold-side
+   * heat removal rate Q_dot_cold_w required by engineering-spec §29.1, carried on
+   * the conversion-branch schema as q_dot_input_w. Optional: when absent and the
+   * packet has exactly one heat_lift branch, the runtime lifts the full baseline
+   * rejection requirement and reports q_dot_cold_basis=defaulted_full_reject_load.
+   * HOLE-HL-001.
+   */
+  q_dot_input_w?: number | null;
 }
 
 export interface MaterialResolved {
@@ -86,7 +101,16 @@ export interface RunPacketOutput {
   packet_id: string;
   scenario_id: string;
   aggregation_result: ReturnType<typeof aggregateScenario>;
+  /**
+   * Radiator sizing. When heat_lift branches are present this is sized on
+   * heat_lift_accounting.q_dot_reject_with_heat_lift_w per engineering-spec §29.3.
+   */
   radiator_result: ReturnType<typeof radiatorEffectiveArea>;
+  /**
+   * §29.3 emission accounting. Present only when the packet declares at least one
+   * heat_lift branch. Absent otherwise (baseline output shape unchanged). HOLE-HL-001.
+   */
+  heat_lift_accounting?: HeatLiftEmissionAccountingResult;
   branch_validations: Array<{ branch_id: string; valid: boolean; message?: string }>;
   validation: ValidationResult;
   transform_trace: string[];
@@ -163,20 +187,14 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
   const aggregation_result = aggregateScenario(input.aggregation);
   transform_trace.push(...aggregation_result.transform_trace);
 
-  // Step 9: radiator sizing
-  const radiator_result = radiatorEffectiveArea(input.radiator);
-  transform_trace.push(
-    `radiator-sizing: Q=${input.radiator.q_dot_w} W T=${input.radiator.t_radiator_target_k} K ` +
-    `A_eff=${radiator_result.a_radiator_effective_m2.toFixed(4)} m² A_margin=${radiator_result.a_with_margin_m2.toFixed(4)} m²`
-  );
-
-  // Step 8: branch validation
+  // Step 8: branch validation (spec §27.8 — executes before radiator sizing §27.9)
   const branch_validations: RunPacketOutput["branch_validations"] = [];
   const branch_mode_labels: string[] = [];
   let t_hot_for_validation: number | undefined;
   let t_cold_for_validation: number | undefined;
   let heat_lift_has_source = false;
   let heat_lift_research_required = false;
+  const heat_lift_declarations: HeatLiftBranchDeclaration[] = [];
 
   for (const branch of input.branches) {
     branch_mode_labels.push(branch.mode_label);
@@ -186,9 +204,22 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
       branch_validations.push({ branch_id: branch.branch_id, valid: r.valid, message: r.violation_message });
       t_hot_for_validation = branch.t_hot_source_k;
       t_cold_for_validation = branch.t_cold_sink_k;
-    } else if (branch.mode_label === "heat_lift" && branch.requires_carnot_check) {
-      const r = validateHeatLiftCop(branch.efficiency_or_cop, branch.t_hot_source_k, branch.t_cold_sink_k);
-      branch_validations.push({ branch_id: branch.branch_id, valid: r.valid, message: r.violation_message });
+    } else if (branch.mode_label === "heat_lift") {
+      // §12.8 / §46: the Carnot bound applies to every heat_lift branch. Invalid
+      // temperatures are reported as a structured failure instead of throwing
+      // (accountHeatLiftEmission raises the matching blocking issue). HOLE-HL-002.
+      const temps_ok =
+        branch.t_hot_source_k > 0 && branch.t_cold_sink_k > 0 && branch.t_hot_source_k > branch.t_cold_sink_k;
+      if (temps_ok) {
+        const r = validateHeatLiftCop(branch.efficiency_or_cop, branch.t_hot_source_k, branch.t_cold_sink_k);
+        branch_validations.push({ branch_id: branch.branch_id, valid: r.valid, message: r.violation_message });
+      } else {
+        branch_validations.push({
+          branch_id: branch.branch_id,
+          valid: false,
+          message: `heat_lift requires 0 < T_cold < T_hot. Got T_cold=${branch.t_cold_sink_k} K, T_hot=${branch.t_hot_source_k} K`,
+        });
+      }
     } else {
       branch_validations.push({ branch_id: branch.branch_id, valid: true });
     }
@@ -203,8 +234,40 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
       });
       heat_lift_has_source = uplift.compliant;
       heat_lift_research_required = branch.research_required;
+      // For heat_lift branches the generic branch temperature fields carry
+      // T_hot_delivery (t_hot_source_k) and T_cold_source (t_cold_sink_k).
+      heat_lift_declarations.push({
+        branch_id: branch.branch_id,
+        cop_heating_actual: branch.efficiency_or_cop,
+        t_cold_source_k: branch.t_cold_sink_k,
+        t_hot_delivery_k: branch.t_hot_source_k,
+        q_dot_cold_declared_w: branch.q_dot_input_w ?? null,
+        work_input_declared_w: branch.work_input_w,
+      });
     }
   }
+
+  // Step 8b: heat-lift emission accounting — engineering-spec §12.9, §29.3 (HOLE-HL-001)
+  // "If lifted heat remains on-node, the radiator rejection requirement must
+  //  increase to include the added work input."
+  let heat_lift_accounting: HeatLiftEmissionAccountingResult | undefined;
+  let q_dot_radiator_w = input.radiator.q_dot_w;
+  if (heat_lift_declarations.length > 0) {
+    heat_lift_accounting = accountHeatLiftEmission({
+      q_dot_reject_baseline_w: input.radiator.q_dot_w,
+      t_radiator_target_k: input.radiator.t_radiator_target_k,
+      branches: heat_lift_declarations,
+    });
+    q_dot_radiator_w = heat_lift_accounting.q_dot_reject_with_heat_lift_w;
+    transform_trace.push(...heat_lift_accounting.trace);
+  }
+
+  // Step 9: radiator sizing (spec §27.9) — sized on the §29.3 rejection requirement
+  const radiator_result = radiatorEffectiveArea({ ...input.radiator, q_dot_w: q_dot_radiator_w });
+  transform_trace.push(
+    `radiator-sizing: Q=${q_dot_radiator_w} W T=${input.radiator.t_radiator_target_k} K ` +
+    `A_eff=${radiator_result.a_radiator_effective_m2.toFixed(4)} m² A_margin=${radiator_result.a_with_margin_m2.toFixed(4)} m²`
+  );
 
   // Step 10: validation
   const validation = validatePacketForExport({
@@ -233,6 +296,15 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
     has_per_subsystem_duty_simplification: input.has_per_subsystem_duty_simplification,
     research_required_items: input.research_required_items,
   });
+
+  // §46: heat-lift accounting issues join the export validation result. A blocking
+  // heat-lift issue forbids export; it is never silently accepted. HOLE-HL-001/002.
+  if (heat_lift_accounting) {
+    for (const i of heat_lift_accounting.issues) {
+      (i.severity === "blocking" ? validation.blocking : validation.warnings).push(i);
+    }
+    validation.export_allowed = validation.blocking.length === 0;
+  }
 
   transform_trace.push(`validation: blocking=${validation.blocking.length} warnings=${validation.warnings.length}`);
 
@@ -324,6 +396,7 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
     scenario_id: input.scenario_id,
     aggregation_result,
     radiator_result,
+    ...(heat_lift_accounting ? { heat_lift_accounting } : {}),
     branch_validations,
     validation,
     transform_trace,

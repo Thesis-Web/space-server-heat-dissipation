@@ -101,6 +101,16 @@ For heat-lift branches, at least one source term (work input, external heat inpu
 storage drawdown) must be declared, or `research_required` must be true.
 This is enforced as a blocking validation rule per specification §18.9.
 
+Heat-lift emission accounting (engineering spec §12.9, §29.3; HOLE-HL-001): the runtime computes
+each heat-lift branch's work input as `W_dot_input = Q_dot_cold / (COP_heating_actual - 1)` and
+sizes the radiator on the baseline reject load plus that work. For a heat-lift branch,
+`T Cold Sink` is the cold-source temperature and `T Hot Source` is the delivery temperature.
+`Heat Input Q` (`q_dot_input_w`) is `Q_dot_cold`; 0 means the branch lifts the full reject load,
+and it must be declared on every branch when more than one heat-lift branch is present.
+A COP at or below 1, a COP above the Carnot bound, or temperatures that do not satisfy
+`0 < T_cold < T_hot` block the run (§46). The work input shown in Tab 7 is additional
+electrical demand on the power system.
+
 ### Tab 7 — Output & Packet
 
 Tab 7 displays:

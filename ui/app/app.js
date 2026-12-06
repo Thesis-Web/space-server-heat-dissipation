@@ -516,6 +516,7 @@ function addBranchBlock(data = {}) {
     efficiency_fraction: data.efficiency_fraction ?? 0,
     efficiency_or_cop: data.efficiency_or_cop ?? 0,
     work_input_w: data.work_input_w ?? 0,
+    q_dot_input_w: data.q_dot_input_w ?? 0, // HOLE-HL-001: heat-lift Q_cold (§29.1); 0 = full reject load
     external_heat_input_w: data.external_heat_input_w ?? 0,
     storage_drawdown_w: data.storage_drawdown_w ?? 0,
     requires_carnot_check: data.requires_carnot_check ?? false,
@@ -550,6 +551,7 @@ function renderBranchBlocks() {
         <div class="block-field"><label>Efficiency / COP</label><input type="number" min="0" step="0.01" value="${b.efficiency_or_cop}" oninput="branchBlockChange(${idx},'efficiency_or_cop',+this.value)" /></div>
         <div class="block-field"><label>Efficiency Fraction</label><input type="number" min="0" max="1" step="0.01" value="${b.efficiency_fraction}" oninput="branchBlockChange(${idx},'efficiency_fraction',+this.value)" /></div>
         <div class="block-field"><label>Work Input (W)</label><input type="number" min="0" value="${b.work_input_w}" oninput="branchBlockChange(${idx},'work_input_w',+this.value)" /></div>
+        <div class="block-field"><label>Heat Input Q (W) — heat-lift Q_cold; 0 = full reject load</label><input type="number" min="0" value="${b.q_dot_input_w}" oninput="branchBlockChange(${idx},'q_dot_input_w',+this.value)" /></div>
         <div class="block-field"><label>External Heat Input (W)</label><input type="number" min="0" value="${b.external_heat_input_w}" oninput="branchBlockChange(${idx},'external_heat_input_w',+this.value)" /></div>
         <div class="block-field"><label>Storage Drawdown (W)</label><input type="number" min="0" value="${b.storage_drawdown_w}" oninput="branchBlockChange(${idx},'storage_drawdown_w',+this.value)" /></div>
         <div class="block-field"><label>T Hot Source (K)</label><input type="number" min="0" step="1" value="${b.t_hot_source_k}" oninput="branchBlockChange(${idx},'t_hot_source_k',+this.value)" /></div>
@@ -693,6 +695,13 @@ function populateOutputCards(state, A_eff, A_margin, compute_total, nc_total, Q_
   _setEl("out-reserve-margin",      `${(mrg * 100).toFixed(1)}%`);
   _setEl("out-material-family",     matLabel);
 
+  // HOLE-HL-001: runtime-only blocks are cleared whenever the preview is recomputed,
+  // so stale runtime accounting never sits beside fresh preview numbers.
+  ["out-heat-lift", "out-runtime-issues"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) { el.style.display = "none"; el.innerHTML = ""; }
+  });
+
   // Radiator concern flag
   const mat_lim = numVal("material_limit_temp_k", 9999);
   const rc = document.getElementById("out-radiator-concern");
@@ -785,6 +794,61 @@ function populateRuntimeCards(result) {
     _setEl("sum-radiator-area",   `${(rad.a_radiator_effective_m2    || 0).toFixed(4)} m²`);
     _setEl("sum-radiator-margin", `${(rad.a_with_margin_m2  || 0).toFixed(4)} m²`);
   }
+
+  // ── Heat-lift emission accounting — engineering-spec §12.9, §29.3 (HOLE-HL-001) ──
+  // Runtime-authoritative. The radiator area above already includes this work.
+  const hlEl = document.getElementById("out-heat-lift");
+  const hl = result.heat_lift_accounting;
+  if (hlEl) {
+    if (hl) {
+      const kw = (w) => `${((w || 0) / 1000).toFixed(2)} kW`;
+      const rows = (hl.branches || []).map((b) =>
+        `<div style="padding:2px 0;">${_escHtml(b.branch_id)}: Q_cold ${kw(b.q_dot_cold_w)}` +
+        `${b.q_dot_cold_basis === "defaulted_full_reject_load" ? " (defaulted to full reject load)" : ""}` +
+        ` · COP ${Number(b.cop_heating_actual).toFixed(3)} (Carnot ${Number(b.cop_heating_carnot).toFixed(3)})` +
+        ` · ${b.t_cold_source_k} K → ${b.t_hot_delivery_k} K · work ${kw(b.w_dot_input_w)}</div>`).join("");
+      hlEl.style.display = "block";
+      hlEl.innerHTML = (hl.branches || []).length === 0
+        ? `<strong>Heat-lift accounting (runtime ✓, spec §12.9 / §29.3)</strong><br>` +
+          `No heat-lift branch was accepted (see runtime validation below). ` +
+          `<strong>The radiator area above excludes heat-lift work.</strong>`
+        : `<strong>Heat-lift accounting (runtime ✓, spec §12.9 / §29.3)</strong><br>` +
+          `Reject load before lift: ${kw(hl.q_dot_reject_baseline_w)} · ` +
+          `Heat-lift work input: ${kw(hl.w_dot_heat_lift_total_w)} · ` +
+          `<strong>Radiator reject load: ${kw(hl.q_dot_reject_with_heat_lift_w)}</strong><br>` +
+          `Radiator area above is sized on the radiator reject load. ` +
+          `The work input is additional electrical demand on the power system.` +
+          rows;
+    } else {
+      hlEl.style.display = "none";
+      hlEl.innerHTML = "";
+    }
+  }
+
+  // ── Runtime validation issues — spec §46 (HOLE-HL-001/002) ──
+  const riEl = document.getElementById("out-runtime-issues");
+  const v = result.validation;
+  if (riEl) {
+    const blocking = (v && v.blocking) || [];
+    const warnings = (v && v.warnings) || [];
+    if (blocking.length || warnings.length) {
+      riEl.style.display = "block";
+      riEl.className = "out-concern" + (blocking.length ? " concern-block" : "");
+      riEl.innerHTML =
+        `<strong>Runtime validation (runtime ✓)</strong>` +
+        blocking.map((i) => `<div>✗ BLOCKING ${_escHtml(i.code)}: ${_escHtml(i.message)}</div>`).join("") +
+        warnings.map((i) => `<div>⚠ WARNING ${_escHtml(i.code)}: ${_escHtml(i.message)}</div>`).join("");
+    } else {
+      riEl.style.display = "none";
+      riEl.innerHTML = "";
+    }
+  }
+}
+
+/** Minimal HTML escape for runtime strings rendered via innerHTML. */
+function _escHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 /**
@@ -882,6 +946,13 @@ function renderValidationPanel() {
   const hasHeatLift = branchBlocks.some((b) => b.mode_label === "heat_lift");
   const hasPowerCycle = branchBlocks.some((b) => b.mode_label === "power_cycle");
   if (hasHeatLift && hasPowerCycle) issues.push({ s: "warning", m: "Simultaneous heat_lift and power_cycle branches require careful accounting" });
+  // HOLE-HL-003 — ui-expansion-spec §18.9: a topology that implies temperature lift must be
+  // declared or flagged unresolved. A radiator hotter than the cold-plate limit cannot be fed
+  // passively; without a heat_lift branch the sized area excludes the lift work (base spec §46).
+  const T_coldplate_max = numVal("allowable_coldplate_temp_max_k", 0);
+  if (T_coldplate_max > 0 && T > T_coldplate_max && !hasHeatLift) {
+    issues.push({ s: "warning", m: `UNRESOLVED TEMPERATURE LIFT: radiator target (${T} K) is above the cold-plate limit (${T_coldplate_max} K) and no heat_lift branch is declared. Heat cannot reach the radiator passively; the radiator area shown excludes heat-lift work. Add a heat-lift branch (Tab 6) or lower the target surface temperature.` });
+  }
   if (val("solar_polish_enabled") === "true") issues.push({ s: "warning", m: "Solar-polish source characterisation required" });
   const speculative_devices = branchBlocks.some((b) => b.maturity_class === "experimental");
   if (speculative_devices) issues.push({ s: "warning", m: "One or more experimental-maturity branches selected" });
@@ -1243,6 +1314,37 @@ function openPacketOutput() {
   }
   var ncTotal    = hasRuntime ? Math.max(0,(agg.q_dot_total_reject_w||0) - moduleTotal) : 0;
   var totalReject= hasRuntime ? (agg.q_dot_total_reject_w||0) : moduleTotal;
+  // HOLE-HL-001: heat-lift emission accounting rows (runtime only) — spec §12.9, §29.3
+  var hla = (hasRuntime && rt.heat_lift_accounting) ? rt.heat_lift_accounting : null;
+  var hlaAccepted = !!(hla && (hla.branches||[]).length);
+  var heatLiftRows = hlaAccepted
+    ? "<tr><td>Heat-Lift Work Input (\u00a712.9)<\/td><td>"+(hla.w_dot_heat_lift_total_w||0).toFixed(1)+" W"+pv+"<\/td><\/tr>"
+      + "<tr><td><strong>Radiator Reject Load incl. heat lift (\u00a729.3)<\/strong><\/td><td><strong>"+(hla.q_dot_reject_with_heat_lift_w||0).toFixed(1)+" W"+pv+"<\/strong><\/td><\/tr>"
+    : "";
+  var heatLiftBranchRows = hla ? (hla.branches||[]).map(function(b){
+    return "<tr><td class='mono'>"+esc(b.branch_id)+"<\/td><td>"+(b.q_dot_cold_w||0).toFixed(1)+" W"
+      + (b.q_dot_cold_basis==="defaulted_full_reject_load" ? " (defaulted: full reject load)" : "")+"<\/td><td>"
+      + Number(b.cop_heating_actual).toFixed(3)+" / "+Number(b.cop_heating_carnot).toFixed(3)+"<\/td><td>"
+      + esc(b.t_cold_source_k)+" \u2192 "+esc(b.t_hot_delivery_k)+" K<\/td><td>"+(b.w_dot_input_w||0).toFixed(1)+" W<\/td><td>"
+      + (b.q_dot_hot_w||0).toFixed(1)+" W<\/td><\/tr>";
+  }).join("") : "";
+  var heatLiftSection = (hla && !hlaAccepted)
+    ? "<div class='sec'><div class='st'>Heat-Lift Accounting"+pv+"<\/div>"
+      + "<p style='font-size:13px;color:#f85149;padding:4px 0;'>No heat-lift branch was accepted (see Runtime Validation). The radiator area in this report excludes heat-lift work.<\/p><\/div>"
+    : hla
+    ? "<div class='sec'><div class='st'>Heat-Lift Accounting"+pv+"<\/div>"
+      + "<table><tr><th>Branch<\/th><th>Q_cold<\/th><th>COP actual / Carnot<\/th><th>Lift<\/th><th>Work input<\/th><th>Q_hot<\/th><\/tr>"
+      + heatLiftBranchRows + "<\/table>"
+      + "<p style='font-size:12px;color:#8b949e;padding:6px 0;'>Radiator area is sized on the radiator reject load including heat-lift work. The work input is additional electrical demand on the power system.<\/p><\/div>"
+    : "";
+  var rtVal = (hasRuntime && rt.validation) ? rt.validation : null;
+  var rtIssueItems = rtVal
+    ? (rtVal.blocking||[]).map(function(i){return "<li style='color:#f85149;'>BLOCKING "+esc(i.code)+": "+esc(i.message)+"<\/li>";}).join("")
+      + (rtVal.warnings||[]).map(function(i){return "<li style='color:#fbbf24;'>WARNING "+esc(i.code)+": "+esc(i.message)+"<\/li>";}).join("")
+    : "";
+  var rtValidationSection = rtIssueItems
+    ? "<div class='sec'><div class='st'>Runtime Validation"+pv+"<\/div><ul>"+rtIssueItems+"<\/ul><\/div>"
+    : "";
   var nowStr = esc(new Date().toISOString());
   var packetId = esc(packet.packet_id || "—");
   var filesJson = JSON.stringify(_lastBundleFiles);
@@ -1307,6 +1409,7 @@ function openPacketOutput() {
     "<tr><td><strong>Compute Module Total<\/strong><\/td><td><strong>"+moduleTotal.toFixed(1)+" W"+pv+"<\/strong><\/td><\/tr>",
     "<tr><td>Non-Compute Total<\/td><td>"+ncTotal.toFixed(1)+" W"+pv+"<\/td><\/tr>",
     "<tr><td><strong>Total Reject Load<\/strong><\/td><td><strong>"+totalReject.toFixed(1)+" W"+pv+"<\/strong><\/td><\/tr>",
+    heatLiftRows,
     "<\/table><\/div>",
     "<div class='sec'><div class='st'>Radiator Configuration<\/div>",
     "<table><tr><th>Field<\/th><th>Value<\/th><\/tr>",
@@ -1319,6 +1422,8 @@ function openPacketOutput() {
     "<tr><td>Material Family<\/td><td>"+esc(radiator.material_family_ref||"—")+"<\/td><\/tr>",
     "<\/table><\/div>",
     "<div class='sec'><div class='st'>Branches<\/div><p style='font-size:13px;padding:4px 0;'>"+esc(branchText)+"<\/p><\/div>",
+    heatLiftSection,
+    rtValidationSection,
     "<div class='sec'><div class='st'>Research Required Items<\/div><ul>"+reqItems+"<\/ul><\/div>",
     "<div class='sec'><div class='st'>Bundle Manifest<\/div>",
     "<table><tr><th>File<\/th><th>Size<\/th><\/tr>"+manifRows+"<\/table><\/div>",

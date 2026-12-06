@@ -316,6 +316,7 @@ The browser is a packet builder. The server is the only calculator.
 <h4>⚡ Reverse Brayton / Heat-Lift Branch</h4>
 <p>A reverse Brayton cycle uses work input (electrical power) to move heat from a cold source to a hotter rejection domain — the thermal equivalent of a heat pump or refrigerator. This is useful when you have a compute zone that cannot tolerate the hot-side rejection temperature and you need to actively lift that heat to a higher domain before rejecting it. The tradeoff: the electrical work consumed to run the compressor becomes additional heat the system must ultimately reject, increasing the total radiator burden.</p>
 <p><strong>When it helps:</strong> when a zone is thermally isolated from the hot backbone by a large temperature gap that passive transport cannot bridge.</p>
+<p><strong>How the runtime books it:</strong> for every heat-lift branch the runtime computes the work input as <code>W = Q_cold / (COP − 1)</code> and sizes the radiator on <code>Q_reject + W</code>. Set <em>T Cold Sink</em> to the cold-source temperature, <em>T Hot Source</em> to the delivery temperature, and <em>Efficiency / COP</em> to the heating COP (it must be above 1 and no higher than the Carnot bound <code>T_hot / (T_hot − T_cold)</code>, or the run is blocked). <em>Heat Input Q</em> is the heat the branch lifts; leave it at 0 to lift the full reject load, and declare it on every branch when you chain more than one. Tab 7 shows the work input, which is also extra electrical demand on the power system.</p>
 </div>
 
 <div class="branch-card">

@@ -360,6 +360,9 @@ export function compileStateToPayloads(state, catalogs) {
       efficiency_or_cop:     b.efficiency_or_cop ?? 0,
       requires_carnot_check: b.requires_carnot_check ?? false,
       work_input_w:          b.work_input_w ?? 0,
+      // HOLE-HL-001: §29.1 Q_dot_cold_w for heat_lift (schema field q_dot_input_w).
+      // null = not declared → runtime lifts the full baseline rejection requirement.
+      q_dot_input_w:         (b.q_dot_input_w > 0) ? b.q_dot_input_w : null,
       external_heat_input_w: b.external_heat_input_w ?? 0,
       storage_drawdown_w:    b.storage_drawdown_w ?? 0,
       research_required:     b.research_required ?? true,
