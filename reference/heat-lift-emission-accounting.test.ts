@@ -255,6 +255,26 @@ describe('Heat-lift emission accounting — run-packet runner (§29.3, HOLE-HL-0
       expect(out!.validation.export_allowed).toBe(false);
     });
 
+    it('null, missing or non-numeric COP and temperatures (raw JSON) block without throwing', () => {
+      const bad: Array<Record<string, unknown>> = [
+        { efficiency_or_cop: null },
+        { efficiency_or_cop: undefined },
+        { efficiency_or_cop: '2.0' },
+        { t_hot_source_k: '500', t_cold_sink_k: '330' },
+        { t_hot_source_k: null },
+        { requires_carnot_check: false, efficiency_or_cop: null },
+      ];
+      for (const o of bad) {
+        let out: ReturnType<typeof executeRunPacket> | undefined;
+        expect(() => {
+          out = executeRunPacket(packet(50_000, 400, [lift(o as unknown as Partial<BranchInput>)]));
+        }).not.toThrow();
+        expect(out!.branch_validations[0].valid).toBe(false);
+        expect(out!.validation.export_allowed).toBe(false);
+        expect(out!.heat_lift_accounting!.w_dot_heat_lift_total_w).toBe(0);
+      }
+    });
+
     it('T_hot ≤ T_cold is blocking', () => {
       const out = executeRunPacket(packet(50_000, 800, [lift({ t_hot_source_k: 300, t_cold_sink_k: 330 })]));
       expect(codes(out.validation.blocking)).toContain('HEAT_LIFT_TEMPERATURES_INVALID');
@@ -284,6 +304,25 @@ describe('Heat-lift emission accounting — run-packet runner (§29.3, HOLE-HL-0
     it('radiator target above the delivery temperature warns', () => {
       const out = executeRunPacket(packet(120_000, 800, [lift()]));
       expect(codes(out.validation.warnings)).toContain('HEAT_LIFT_DELIVERY_BELOW_RADIATOR_TARGET');
+    });
+
+    it('declared Q_dot_cold above the heat available on-node warns; declared value still used', () => {
+      const out = executeRunPacket(packet(50_000, 400, [lift({ q_dot_input_w: 80_000 })]));
+      expect(codes(out.validation.warnings)).toContain('HEAT_LIFT_Q_COLD_EXCEEDS_AVAILABLE');
+      expect(out.validation.export_allowed).toBe(true);
+      expect(out.heat_lift_accounting!.w_dot_heat_lift_total_w).toBe(80_000);
+    });
+
+    it('declared Q_dot_cold at the baseline, and a cascade lifting stage-1 Q_hot, do not warn', () => {
+      const one = executeRunPacket(packet(50_000, 400, [lift({ q_dot_input_w: 50_000 })]));
+      expect(codes(one.validation.warnings)).not.toContain('HEAT_LIFT_Q_COLD_EXCEEDS_AVAILABLE');
+      // stage 1: 330→400 K, COP 3 → W=25 kW, Q_hot=75 kW; stage 2 lifts that 75 kW 400→500 K
+      const two = executeRunPacket(packet(50_000, 500, [
+        lift({ branch_id: 's1', t_hot_source_k: 400, t_cold_sink_k: 330, efficiency_or_cop: 3, q_dot_input_w: 50_000 }),
+        lift({ branch_id: 's2', t_hot_source_k: 500, t_cold_sink_k: 400, efficiency_or_cop: 3, q_dot_input_w: 75_000 }),
+      ]));
+      expect(codes(two.validation.warnings)).not.toContain('HEAT_LIFT_Q_COLD_EXCEEDS_AVAILABLE');
+      expect(two.validation.export_allowed).toBe(true);
     });
 
     it('radiator target at or below the delivery temperature does not warn', () => {

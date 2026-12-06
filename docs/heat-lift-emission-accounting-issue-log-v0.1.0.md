@@ -4,13 +4,13 @@
 |---|---|
 | Document | Heat-Lift Emission Accounting Issue Log |
 | Version | v0.1.0 |
-| Status | PROPOSED — pending owner approval |
+| Status | APPLIED 2026-12-06 at owner request, with review fixes (see Review addendum). HOLE-HL-004 to -006 remain OPEN. |
 | Governing spec | `docs/engineering-specs/orbital-thermal-trade-system-engineering-spec-v0.1.0.md` |
 | Governing UI spec | `docs/engineering-specs/orbital-thermal-trade-system-ui-expansion-engineering-spec-v0.1.5.md` |
 | Governing blueprint | `docs/blueprints/orbital-thermal-trade-system-blueprint-v0.1.1.md` |
 | Priority rule | Blueprint wins over spec on any conflict |
 | Branch | `fix/heat-lift-emission-accounting` (from `main` @ `d171ec8`) |
-| Delivery | Patch file for owner review. Not pushed, not deployed. |
+| Delivery | Patch file reviewed, applied and pushed to `main` 2026-12-06. Not deployed. |
 
 No spec or blueprint text is changed by this patch. HOLE-HL-001 and HOLE-HL-002 bring the
 production runner into conformance with law that already exists. HOLE-HL-003 is a UI-side
@@ -131,7 +131,7 @@ but was not called by any runner.
 | `ui/app/app.js` | Branch block `Heat Input Q` field; Tab 7 heat-lift accounting and runtime validation; formatted-report rows; HOLE-HL-003 warning |
 | `ui/app/index.html` | Two runtime-only containers in the radiator card |
 | `ui/app/guide.html`, `docs/operator-guides/packet-builder-operator-guide-v0.1.5.md` | Operator text for heat-lift accounting |
-| `reference/heat-lift-emission-accounting.test.ts` | 29 reference tests |
+| `reference/heat-lift-emission-accounting.test.ts` | 32 reference tests (29 in the patch, 3 from review) |
 
 No schema file changed. `q_dot_input_w` already exists on `conversion-branch.schema.json`.
 
@@ -141,8 +141,20 @@ No schema file changed. `q_dot_input_w` already exists on `conversion-branch.sch
 |---|---|---|
 | Schema lint (`npm run lint:schemas`) | 59/59 | 59/59 |
 | Typecheck (`npm run typecheck`) | clean | clean |
-| Jest (`npm test`) | 21 suites, 231 tests | 22 suites, 260 tests |
+| Jest (`npm test`) | 21 suites, 231 tests | 22 suites, 263 tests |
 | ESLint (`npm run lint`) | clean | clean |
 | Build (`npm run build`) | clean | clean |
 
 Run on Node v22.23.5.
+
+---
+
+## Review addendum (2026-12-06)
+
+Found while reviewing the patch before it was applied; fixed in a follow-up commit.
+
+| ID | Finding | Fix |
+|---|---|---|
+| REVIEW-HL-A | A `heat_lift` branch with `efficiency_or_cop: null` threw `TypeError` in the runner (HTTP 500), contrary to HOLE-HL-002. A missing or string COP, or string temperatures, were blocked by the accounting but still reported `valid: true` in `branch_validations`. | `run-packet.ts` requires finite numeric COP and temperatures before calling `validateHeatLiftCop`; otherwise the branch is reported invalid. The blocking issue from `accountHeatLiftEmission` is unchanged. |
+| REVIEW-HL-B | A declared `Q_dot_cold` larger than the heat that exists on-node was accepted silently, overstating work and radiator area. | Rule 8 in `accountHeatLiftEmission`: warning `HEAT_LIFT_Q_COLD_EXCEEDS_AVAILABLE` when a branch's declared `Q_dot_cold` exceeds baseline plus the work of the other accepted branches (so a cascade does not warn). Non-blocking; the declared value is still used. Same tolerance constant as the work cross-check. |
+

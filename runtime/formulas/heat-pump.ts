@@ -219,6 +219,9 @@ function isFinitePositive(x: unknown): x is number {
  *  6. Declared work_input_w > 0 that disagrees with rule 4 beyond tolerance
  *     → warning; the computed value is used (§4.6 runtime authority).
  *  7. Radiator target above every accepted delivery temperature    → warning.
+ *  8. A branch's declared Q_dot_cold above the heat available on-node (baseline
+ *     plus the work of every other accepted branch, which covers a cascade)
+ *     → warning; the declared value is still used.
  */
 export function accountHeatLiftEmission(
   input: HeatLiftEmissionAccountingInput
@@ -257,7 +260,7 @@ export function accountHeatLiftEmission(
         code: 'HEAT_LIFT_COP_INVALID',
         message:
           `PROHIBITED (§46): heat_lift branch '${b.branch_id}' COP_heating_actual=` +
-          `${Number(b.cop_heating_actual).toFixed(4)} violates 1 < COP <= COP_heating_carnot=` +
+          `${Number.isFinite(b.cop_heating_actual) ? b.cop_heating_actual.toFixed(4) : String(b.cop_heating_actual)} violates 1 < COP <= COP_heating_carnot=` +
           `${carnot.toFixed(4)} for T_cold=${b.t_cold_source_k} K, T_hot=${b.t_hot_delivery_k} K. ` +
           `Heat-lift work cannot be computed; radiator sizing excludes this branch.`,
         field: 'branches',
@@ -337,6 +340,22 @@ export function accountHeatLiftEmission(
   trace.push(
     `heat-lift §29.3: Q_reject=${q_base} W + W_lift=${w_total.toFixed(1)} W = ${q_with_lift.toFixed(1)} W`
   );
+
+  // Rule 8 — a branch cannot lift more heat than exists on-node
+  for (const a of accepted) {
+    const q_available = q_base + (w_total - a.w_dot_input_w);
+    if (a.q_dot_cold_basis === 'declared' && a.q_dot_cold_w > q_available * (1 + HEAT_LIFT_WORK_MISMATCH_TOLERANCE_FRACTION)) {
+      issues.push({
+        severity: 'warning',
+        code: 'HEAT_LIFT_Q_COLD_EXCEEDS_AVAILABLE',
+        message:
+          `heat_lift branch '${a.branch_id}': declared Q_dot_cold=${a.q_dot_cold_w.toFixed(1)} W exceeds ` +
+          `the heat available on-node (${q_available.toFixed(1)} W = baseline reject load plus the work of ` +
+          `the other heat-lift branches). Heat-lift work and radiator area are overstated.`,
+        field: 'q_dot_input_w',
+      });
+    }
+  }
 
   // Rule 7 — delivery temperature must reach the radiator target
   if (accepted.length > 0) {

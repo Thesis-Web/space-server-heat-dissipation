@@ -208,9 +208,19 @@ export function executeRunPacket(input: RunPacketInput): RunPacketOutput {
       // §12.8 / §46: the Carnot bound applies to every heat_lift branch. Invalid
       // temperatures are reported as a structured failure instead of throwing
       // (accountHeatLiftEmission raises the matching blocking issue). HOLE-HL-002.
+      // Packets arrive as untyped JSON: a null, missing or non-numeric field must
+      // fail the branch here, never throw and never pass as valid.
+      const isNum = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
       const temps_ok =
-        branch.t_hot_source_k > 0 && branch.t_cold_sink_k > 0 && branch.t_hot_source_k > branch.t_cold_sink_k;
-      if (temps_ok) {
+        isNum(branch.t_hot_source_k) && isNum(branch.t_cold_sink_k) &&
+        branch.t_cold_sink_k > 0 && branch.t_hot_source_k > branch.t_cold_sink_k;
+      if (temps_ok && !isNum(branch.efficiency_or_cop)) {
+        branch_validations.push({
+          branch_id: branch.branch_id,
+          valid: false,
+          message: `heat_lift requires a numeric COP_heating_actual. Got ${String(branch.efficiency_or_cop)}`,
+        });
+      } else if (temps_ok) {
         const r = validateHeatLiftCop(branch.efficiency_or_cop, branch.t_hot_source_k, branch.t_cold_sink_k);
         branch_validations.push({ branch_id: branch.branch_id, valid: r.valid, message: r.violation_message });
       } else {
