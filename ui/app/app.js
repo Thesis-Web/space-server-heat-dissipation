@@ -1179,25 +1179,12 @@ async function buildPacket() {
   if (rp) {
     try {
       const rpObj = JSON.parse(rp.content);
-      // DELIVERY-001: inject demo token from sessionStorage (set by gate.html)
-      const _demoToken = (function() { try { var _qp = new URLSearchParams(window.location.search).get('token'); if (_qp) { try { sessionStorage.setItem('orbital_token', _qp); } catch(e) {} return _qp; } return sessionStorage.getItem('orbital_token') || ''; } catch(e) { return ''; } })();
-      const _fetchHeaders = { "Content-Type": "application/json" };
-      if (_demoToken) _fetchHeaders["X-Demo-Token"] = _demoToken;
       const resp = await fetch("/api/run-packet", {
         method: "POST",
-        headers: _fetchHeaders,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(rpObj)
       });
       const data = await resp.json();
-      if (resp.status === 401 || resp.status === 429) {
-        try { sessionStorage.removeItem("orbital_token"); } catch(e) {}
-        var _msg = (data && data.error) ? data.error : 'Access token issue.';
-        var _dest = (resp.status === 429) ? '/?exhausted=1' : '/';
-        sessionStorage.removeItem('orbital_token');
-        alert(_msg + ' Redirecting to gate.');
-        window.location.href = _dest;
-        return;
-      }
       if (data.ok) {
         _lastRuntimeResult = data.result || null;
         // Wire runtime-authoritative values to Tab 7 — spec §22, §4.1
